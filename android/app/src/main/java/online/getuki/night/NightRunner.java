@@ -39,6 +39,7 @@ final class NightRunner implements Runnable {
     private final Listener listener;
     private final PowerPolicy policy = new PowerPolicy();
     private final GovernorConfig cfg = GovernorConfig.ANDROID;
+    private final BatteryWatch battery;
     private volatile NightLoop loop;
     private volatile boolean cancelled;
 
@@ -46,6 +47,7 @@ final class NightRunner implements Runnable {
         this.ctx = ctx.getApplicationContext();
         this.prefs = new Prefs(ctx);
         this.listener = listener;
+        this.battery = new BatteryWatch(ctx);
     }
 
     void cancel() {
@@ -54,6 +56,10 @@ final class NightRunner implements Runnable {
         if (l != null) {
             l.cancelled = true;
         }
+    }
+
+    String sensor() {
+        return battery.describe();
     }
 
     void osExpiring() {
@@ -65,6 +71,7 @@ final class NightRunner implements Runnable {
 
     @Override
     public void run() {
+        battery.start();
         try {
             body();
         } catch (IOException | RuntimeException e) {
@@ -72,11 +79,13 @@ final class NightRunner implements Runnable {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             listener.finished("Ночь прервана");
+        } finally {
+            battery.stop();
         }
     }
 
     private NightLoop.Reading read() {
-        DeviceProbe p = DeviceProbe.read(ctx);
+        DeviceProbe p = DeviceProbe.read(ctx, battery);
         return new NightLoop.Reading(p.thermalState, p.headroom, p.batteryTempC, p.batteryPct, p.charging,
                 !prefs.effectiveRequireScreenOff() || p.screenOff, p.powerSave, p.freeStorageGb, p.rssMb);
     }

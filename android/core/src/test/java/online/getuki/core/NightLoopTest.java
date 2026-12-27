@@ -35,6 +35,8 @@ public class NightLoopTest {
         final double tau = 600.0; // s, cooling time constant
         final double stepS = 0.5;
         Long unplugAtMs;
+        Long sensorDiesAtMs; // Samsung A50: no battery updates once full with the screen off
+        final BatteryTemp battery = new BatteryTemp();
         Long killAtMs;
         NightRecord lastSaved;
         long steps;
@@ -69,6 +71,13 @@ public class NightLoopTest {
         @Override
         public NightLoop.Reading read() {
             boolean charging = unplugAtMs == null || nowMs < unplugAtMs;
+            if (sensorDiesAtMs != null) { // a phone like the A50: no headroom, status always "none", battery only
+                if (nowMs < sensorDiesAtMs) {
+                    battery.onReading(tempC - 3.0, nowMs / 1000.0, false);
+                }
+                return new NightLoop.Reading("none", null, battery.get(nowMs / 1000.0), 80.0, charging, true, false,
+                        20.0, 900.0);
+            }
             return new NightLoop.Reading(state(), Math.max(0.0, (tempC - 30.0) / 15.0), tempC - 3.0, 80.0, charging,
                     true, false, 20.0, 900.0);
         }
@@ -240,6 +249,25 @@ public class NightLoopTest {
         assertEquals(359.5, res.minutes, 0.5);
         invariants(res.json, 1);
         save("night-sim-killed-003.json", res.json);
+    }
+
+    @Test
+    public void frozenBatterySensorLowersTheLoad() throws Exception {
+        SimPhone ph = new SimPhone(0.005);
+        ph.sensorDiesAtMs = ph.nowMs + 3_600_000L;
+        NightLoop.Result res = loop(ph).run(newNight(ph, 1_000_000_000L, 360, 5), false);
+        invariants(res.json);
+        for (Map<String, Object> s : samples(res.json)) {
+            double t = ((Number) s.get("t_s")).doubleValue();
+            double duty = ((Number) s.get("duty")).doubleValue();
+            if (t < 3500) {
+                assertTrue("live sensor at " + t, s.get("battery_temp_c") != null && duty > 0.3);
+            } else if (t > 3600 + BatteryTemp.STALE_S + 60) {
+                assertEquals("a stale value is not logged at " + t, null, s.get("battery_temp_c"));
+                assertEquals(0.3, duty, 1e-9);
+            }
+        }
+        save("night-sim-sensor-005.json", res.json);
     }
 
     @Test

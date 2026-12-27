@@ -54,12 +54,13 @@ public final class NightRecord {
         }
 
         /**
-         * The signed sample. The log has no NaN: a headroom the API could not give is logged as missing (the governor
+         * The signed sample. The log has no NaN: a headroom or temperature the phone could not give is missing (the governor
          * already treated it as hot when it chose the duty).
          */
         public SoakLog.Sample toSample(double tokensPerS) {
             Double h = headroom == null || headroom.isNaN() ? null : headroom;
-            return new SoakLog.Sample(t, Math.max(0.0, tokensPerS), thermalState, h, batteryTempC, batteryPct,
+            Double temp = batteryTempC == null || batteryTempC.isNaN() ? null : batteryTempC;
+            return new SoakLog.Sample(t, Math.max(0.0, tokensPerS), thermalState, h, temp, batteryPct,
                     charging, rssMb, duty);
         }
     }

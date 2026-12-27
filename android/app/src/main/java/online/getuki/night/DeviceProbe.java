@@ -21,7 +21,7 @@ final class DeviceProbe {
 
     final String thermalState;
     final Double headroom; // null = no API (governor: no penalty); NaN = API cannot say right now (governor: hot)
-    final Double batteryTempC; // null = no reading
+    final Double batteryTempC; // null = never reported; NaN = stopped reporting (governor: hot)
     final double batteryPct;
     final boolean charging;
     final boolean screenOff;
@@ -43,7 +43,7 @@ final class DeviceProbe {
     }
 
     /** Call at most once per second (headroom returns NaN when polled faster); the loop reads every 30 s. */
-    static DeviceProbe read(Context ctx) {
+    static DeviceProbe read(Context ctx, BatteryWatch watch) {
         PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
         int status = pm.getCurrentThermalStatus();
         String state = status >= 0 && status < THERMAL.length ? THERMAL[status] : "shutdown"; // unknown = hottest
@@ -60,7 +60,6 @@ final class DeviceProbe {
         Intent b = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
         double pct = 0;
         boolean charging = false;
-        Double temp = null;
         if (b != null) {
             int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
             int scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
@@ -68,13 +67,9 @@ final class DeviceProbe {
                 pct = Math.min(100.0, Math.max(0.0, 100.0 * level / scale));
             }
             charging = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
-            int tenths = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
-            if (tenths != Integer.MIN_VALUE) {
-                temp = tenths / 10.0;
-            }
         }
         double freeGb = ctx.getFilesDir().getUsableSpace() / 1e9;
-        return new DeviceProbe(state, headroom, temp, pct, charging, !pm.isInteractive(), pm.isPowerSaveMode(),
+        return new DeviceProbe(state, headroom, watch.read(), pct, charging, !pm.isInteractive(), pm.isPowerSaveMode(),
                 freeGb, rssMb());
     }
 

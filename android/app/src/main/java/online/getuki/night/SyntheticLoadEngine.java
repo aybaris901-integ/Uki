@@ -9,29 +9,30 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /**
- * Sustained CPU load shaped like a training step: dense float matrix products on {@code threads} worker threads.
- * It trains nothing. It exists to measure, before the real trainer is ported, what Gate 2 cares about on a real
- * phone: how fast it heats, how the governor holds it, how often the OS kills the process, and whether a night
- * survives 6 hours on the charger. "Tokens" here are a fixed nominal count per step (256, one seq-256 sample) so the
- * log keeps its shape; nights are marked synthetic and the Gate 2 analyzer never counts them.
+ * Sustained CPU load shaped like a training step: vectorized float matrix products on {@code threads} threads plus a
+ * pass over main memory, in native code ({@code cpp/load.c}). It trains nothing. It exists to measure heat, governor
+ * behaviour, OS kills and a 6-hour night on a real phone before the trainer is ported. The first version was plain
+ * Java and used a small part of the CPU, so its nights understate heat ("synthetic-load" vs "synthetic-load-v2").
+ * "Tokens" are a nominal 256 per step; nights are marked synthetic and Gate 2 never counts them.
  */
 final class SyntheticLoadEngine implements Engine {
     static final long TOKENS_PER_STEP = 256;
+    private static final int REPS = 8;
+    private static final int STREAM_FLOATS = 4 << 20; // 16 MB per thread, larger than any phone cache
     private final int threads;
-    private final int n; // matrix side; ~2 n^3 flops per thread per step
+    private final int n; // matrix side; ~2 n^3 flops per product
     private ExecutorService pool;
-    private float[][] a;
-    private float[][] b;
-    private float[][] c;
+    private long[] work;
     private File dir;
     private long steps;
     private volatile float sink;
 
     SyntheticLoadEngine(int threads, int n) {
-        if (threads < 1 || threads > 16 || n < 32 || n > 1024) {
-            throw new IllegalArgumentException("threads 1..16, n 32..1024");
+        if (threads < 1 || threads > 16 || n < 32 || n > 1024 || n % 16 != 0) {
+            throw new IllegalArgumentException("threads 1..16, n 32..1024 and a multiple of 16");
         }
         this.threads = threads;
         this.n = n;
@@ -39,7 +40,7 @@ final class SyntheticLoadEngine implements Engine {
 
     @Override
     public String modelStep() {
-        return "synthetic-load";
+        return "synthetic-load-v2";
     }
 
     @Override
@@ -56,13 +57,11 @@ final class SyntheticLoadEngine implements Engine {
         File f = new File(dir, "steps.txt");
         steps = f.exists() ? Long.parseLong(new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8).trim()) : 0;
         pool = Executors.newFixedThreadPool(threads);
-        a = new float[threads][n * n];
-        b = new float[threads][n * n];
-        c = new float[threads][n * n];
+        work = new long[threads];
         for (int t = 0; t < threads; t++) {
-            for (int i = 0; i < n * n; i++) {
-                a[t][i] = (float) Math.sin(i + t);
-                b[t][i] = (float) Math.cos(i - t);
+            work[t] = create(n, STREAM_FLOATS);
+            if (work[t] == 0) {
+                throw new IOException("не хватило памяти для нагрузки");
             }
         }
     }
@@ -71,8 +70,10 @@ final class SyntheticLoadEngine implements Engine {
     public long step() throws IOException {
         List<Future<?>> fs = new ArrayList<>();
         for (int t = 0; t < threads; t++) {
-            final int k = t;
-            fs.add(pool.submit(() -> matmul(a[k], b[k], c[k])));
+            final long h = work[t];
+            fs.add(pool.submit(() -> {
+                sink = work(h, REPS);
+            }));
         }
         try {
             for (Future<?> f : fs) {
@@ -88,20 +89,15 @@ final class SyntheticLoadEngine implements Engine {
         return TOKENS_PER_STEP;
     }
 
-    private void matmul(float[] x, float[] y, float[] out) {
-        for (int i = 0; i < n; i++) {
-            for (int k = 0; k < n; k++) {
-                float v = x[i * n + k];
-                int yo = k * n;
-                int oo = i * n;
-                for (int j = 0; j < n; j++) {
-                    out[oo + j] += v * y[yo + j];
-                }
-            }
-        }
-        sink += out[(int) (steps % (n * n))]; // keep the JIT from removing the work
-        java.util.Arrays.fill(out, 0f);
+    static {
+        System.loadLibrary("ukiload");
     }
+
+    private static native long create(int n, int streamFloats);
+
+    private static native float work(long handle, int reps);
+
+    private static native void destroy(long handle);
 
     @Override
     public void checkpoint() throws IOException {
@@ -115,7 +111,24 @@ final class SyntheticLoadEngine implements Engine {
     @Override
     public void close() {
         if (pool != null) {
-            pool.shutdownNow();
+            pool.shutdown();
+            boolean idle = false;
+            try {
+                idle = pool.awaitTermination(30, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            if (!idle) {
+                return; // a worker may still use the buffers: leak them rather than free memory in use
+            }
+        }
+        if (work != null) {
+            for (long h : work) {
+                if (h != 0) {
+                    destroy(h);
+                }
+            }
+            work = null;
         }
     }
 }

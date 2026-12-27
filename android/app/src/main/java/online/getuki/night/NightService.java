@@ -105,8 +105,8 @@ public final class NightService extends Service implements NightRunner.Listener 
 
     @Override
     public void running(String thermalState, double duty, long tokens, double elapsedS) {
-        lastStatus = String.format(java.util.Locale.ROOT, "%.0f мин · %s · нагрузка %d%% · %d ток.", elapsedS / 60,
-                thermalState, Math.round(duty * 100), tokens);
+        lastStatus = String.format(java.util.Locale.ROOT, "%.0f мин · %s · нагрузка %d%% · датчик батареи: %s",
+                elapsedS / 60, thermalState, Math.round(duty * 100), runner.sensor());
         getSystemService(NotificationManager.class).notify(NOTIF_ID,
                 notification(getString(R.string.notif_running, thermalState, Math.round(duty * 100))));
     }

@@ -2,6 +2,7 @@ local.properties
 .gradle/
 build/
 */build/
+.cxx/
 .idea/
 *.iml
 captures/

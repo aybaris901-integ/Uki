@@ -24,6 +24,7 @@ EXPECTED = {
     "night-sim-cool-001.json": (),
     "night-sim-hot-000.json": ("not_completed",),
     "night-sim-killed-003.json": ("not_completed",),
+    "night-sim-sensor-005.json": ("not_completed", "battery_temp_missing"),  # a dead sensor must not pass
     "night-sim-unplug-002.json": ("not_completed",),
 }
 

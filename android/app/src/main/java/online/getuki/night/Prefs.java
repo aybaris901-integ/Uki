@@ -2,9 +2,11 @@ package online.getuki.night;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Build;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /** Night settings and the campaign's signed chain heads (SharedPreferences, app-private). */
 final class Prefs {
@@ -18,7 +20,19 @@ final class Prefs {
         sp = ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE);
     }
 
-    String deviceId() { return sp.getString("device_id", "d4-android-mid-kz"); }
+    /** The tester's id; until one is chosen (or a lab key binds one) the phone's own model, e.g. samsung-sm-a505fn. */
+    String deviceId() {
+        String id = sp.getString("device_id", null);
+        boolean oldDefault = "d4-android-mid-kz".equals(id) && keyDeviceId() == null; // prefilled by 0.1 and 0.2
+        return id == null || oldDefault ? modelId() : id;
+    }
+
+    private static String modelId() {
+        String s = (Build.MANUFACTURER + "-" + Build.MODEL).toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]+", "-")
+                .replaceAll("^[^a-z0-9]+", "");
+        return s.isEmpty() ? "android" : s.substring(0, Math.min(64, s.length()));
+    }
+
     String campaignId() { return sp.getString("campaign_id", "s0-pilot"); }
     /** Room temperature in °C, measured by the tester; null until entered (a night does not start without it). */
     Double ambientC() {
