@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.22.1)
+project(ukiload C)
+add_library(ukiload SHARED load.c load_jni.c)
+target_compile_options(ukiload PRIVATE -O3 -ffast-math -Wall -Wextra -Werror)
+target_link_options(ukiload PRIVATE -Wl,-z,max-page-size=16384)
