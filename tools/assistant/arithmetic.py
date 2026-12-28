@@ -170,7 +170,7 @@ def pretty(written: str) -> str:
 
 
 def equation(text: str) -> str:
-    """The roots of a linear or quadratic equation in one unknown, or ""."""
+    """A linear or quadratic equation in one unknown: the lines of its solution, or ""."""
     text = re.sub(r"\s+", " ", SOLVE.sub(" ", joined(text)).translate(str.maketrans({"×": "*", "·": "*", "÷": "/", "−": "-", "–": "-", "х": "x", "у": "y", "²": "^2"}))).strip(" .,:;?!")
     if text.count("=") != 1 or not re.fullmatch(r"[-+*/^()=\d.,\sxyz]+", text) or len(found := set(re.findall("[xyz]", text))) != 1:
         return ""
@@ -183,18 +183,29 @@ def equation(text: str) -> str:
     a = second.pop() / 2
     b = values[1] - values[0] - 3 * a
     c = values[0] - a - b
-    head = pretty(text)
+    head = re.sub(r"\^2(?!\d)", "²", pretty(text))
+    whole = all(shown(k)[0] == "=" for k in (a, b, c))  # a line with a rounded coefficient would not be true
     if not a:
         if not b:
             return ""
         equal, value = shown(-c / b)
-        return f"{head}; {name} {equal} {value}"
+        lines = [head, f"{times(b, name)} = {shown(-c)[1]}" if whole else head, f"{name} {equal} {value}"]
+        return "\n".join(dict.fromkeys(lines))
     square = b * b - 4 * a * c
+    normal = times(a, name + "²") + "".join(f" {'+' if k > 0 else '−'} {times(abs(k), x)}" for k, x in ((b, name), (c, "")) if k) + " = 0"
+    steps = list(dict.fromkeys([head, normal if whole else head]))
     if square < 0:
-        return f"{head}; D = {shown(square)[1]} < 0, {name} ∈ ∅"
+        return "\n".join([*steps, f"D = {shown(square)[1]} < 0, {name} ∈ ∅"])
     root = exact_root(square)
     roots = sorted({(-b - root) / (2 * a), (-b + root) / (2 * a)})
-    return f"{head}; " + "; ".join(f"{name}{'₁₂'[i] if len(roots) == 2 else ''} {equal} {value}" for i, (equal, value) in enumerate(map(shown, roots)))
+    found = [f"{name}{'₁₂'[i] if len(roots) == 2 else ''} {equal} {value}" for i, (equal, value) in enumerate(map(shown, roots))]
+    return "\n".join([*steps, f"D {shown(square)[0]} {shown(square)[1]}", "; ".join(found)])
+
+
+def times(k: Fraction, x: str) -> str:
+    """"3x", "x", "−x", or the number alone."""
+    sign, size = "−" if k < 0 else "", shown(abs(k))[1]
+    return sign + (x if x and size == "1" else size + x)
 
 
 def exact_root(x: Fraction) -> Fraction:
@@ -218,18 +229,13 @@ IN_KAZAKH = {"НОД": "ЕҮОБ", "НОК": "ЕКОЕ", "среднее": "Ар
 
 
 def exact_answer(question: str, kk: bool) -> str:
-    """The calculation as an answer by itself: nothing is left for the model to add, or to copy wrongly.
-
-    An equation is not one of these: the model has the roots and shows how they are found.
-    """
-    found = calculation(question)
-    if ";" in found and re.search("[xyz]", found):
-        return ""
-    found = found.replace("остаток (қалдық)", "остаток")
+    """The calculation as an answer by itself: nothing is left for the model to add, or to copy wrongly."""
+    found = calculation(question).replace("остаток (қалдық)", "остаток")
     if kk:
         found = re.sub("|".join(IN_KAZAKH), lambda m: IN_KAZAKH[m[0]], found)
     found = re.sub(r"(?<![\d,.])\d{5,}", lambda m: f"{int(m[0]):,}".replace(",", "\u00a0"), found)
-    return found[:1].upper() + found[1:]
+    found = re.sub(r", [xyz] ∈ ∅", ": нақты түбірі жоқ" if kk else ": действительных корней нет", found)
+    return found if re.match("[xyz]", found) else found[:1].upper() + found[1:]
 
 
 def compute(text: str) -> str:
