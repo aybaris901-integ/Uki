@@ -19,7 +19,7 @@ setup() {
     [ -f q4.gguf ] || { curl -sSfL -o q4.part "$HF/mradermacher/Qwen3.5-4B-Kazakh-GGUF/resolve/03eeadac237ee4820452b391bb5d703c06ec7fb1/Qwen3.5-4B-Kazakh.Q4_K_M.gguf"; mv q4.part q4.gguf; }
     echo "$Q4_SHA  q4.gguf" | sha256sum -c
     pip install -q gguf; pip install -q --no-deps -e /content/uki
-    [ -f wiki-ru.db ] || {
+    [ -n "${NO_DB:-}" ] || [ -f wiki-ru.db ] || { # NO_DB=1: training alone does not need them, or they are sent from elsewhere
         mkdir -p wiki; W=$HF/datasets/wikimedia/wikipedia/resolve/b04c8d1
         curl -sSfL --retry 5 -o wiki/kk.parquet "$W/20231101.kk/train-00000-of-00001.parquet"
         for i in 0 1 2 3 4 5; do curl -sSfL --retry 5 -o "wiki/ru-0$i.parquet" "$W/20231101.ru/train-0000$i-of-00021.parquet"; done
