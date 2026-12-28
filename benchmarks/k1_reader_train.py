@@ -10,6 +10,7 @@ import argparse
 import datetime as dt
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -19,6 +20,9 @@ from prompt import system_prompt  # noqa: E402
 
 from benchmarks import t3_manner_train as t3  # noqa: E402
 
+DROPPED = ROOT / "docs/ml/REPORTS/K1/dropped.txt"
+VAGUE = re.compile(r"из перечисленн|по мнению автора|упомянут|в списке|о которо\w+ ид[её]т речь", re.I)
+MIXED = re.compile(r"[a-z][а-яәғқңөұүһі]|[а-яәғқңөұүһі][a-z]", re.I)
 STEPS, SNAPSHOTS, LR, ABSENT = 160, (80, 160), 1e-4, 0.15
 
 
@@ -26,7 +30,9 @@ def rows(path: Path, seed: int) -> list[tuple[str, str, str]]:
     """(system, prompt, answer): the hard examples twice and as many easy ones, at most ``ABSENT`` without an answer in the
     passages, both languages equally."""
     rng = random.Random(seed)
-    data = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    bad = tuple(DROPPED.read_text(encoding="utf-8").splitlines())  # read by hand: a wrong or a senseless question or answer
+    data = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()]
+    data = [r for r in data if not (r["q"].startswith(bad) or VAGUE.search(r["q"]) or MIXED.search(r["target"]))]
     out = []
     for lang in ("kk", "ru"):
         mine = [r for r in data if r["lang"] == lang]
