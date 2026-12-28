@@ -40,11 +40,13 @@ serve() { # more arguments go to the engine
 data() {
     serve
     python uki/benchmarks/k1_reader_data.py --dbs /content --per-lang 1500 --out k1.jsonl
+    python uki/benchmarks/k1_reader_data.py --dbs /content --per-lang 1500 --langs ru --seed 43 --out k1b.jsonl # fewer Russian ones pass
+    cat k1.jsonl k1b.jsonl > k1all.jsonl
 }
 
 train() {
     pkill -9 -x llama-server || true; sleep 3
-    UKI_DEVICE=cuda python uki/benchmarks/k1_reader_train.py --data k1.jsonl --out k1
+    UKI_DEVICE=cuda python uki/benchmarks/k1_reader_train.py --data k1all.jsonl --out k1
     BASE=$(python -c "from huggingface_hub import snapshot_download as s; print(s('issai/Qwen3.5-4B-Kazakh', revision='5aa79b52c5a76a902bee089d6e01e436b8f22acf'))")
     for n in 80 160; do python llama.cpp-b13683/convert_lora_to_gguf.py --base "$BASE" --outfile "reader_$n.gguf" --outtype f16 "k1/reader_$n"; done
     sha256sum reader_*.gguf; echo "TRAIN DONE"

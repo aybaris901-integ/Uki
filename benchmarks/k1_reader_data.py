@@ -108,6 +108,7 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--dbs", type=Path, required=True)
     ap.add_argument("--per-lang", type=int, default=700, help="passages tried")
+    ap.add_argument("--langs", nargs="+", default=["kk", "ru"])
     ap.add_argument("--url", default="http://127.0.0.1:8099")
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--out", type=Path, required=True)
@@ -117,7 +118,7 @@ def main() -> None:
     seen = {(x["lang"], x["i"]) for x in done}
     counts = Counter(f"{x['lang']} {x['what']}" for x in done)
     with a.out.open("a", encoding="utf-8") as f, log.open("a", encoding="utf-8") as tried, ThreadPoolExecutor(8) as pool:
-        for lang in ("kk", "ru"):
+        for lang in a.langs:
             k, rng = Knowledge(a.dbs / f"wiki-{lang}.db"), random.Random(f"{a.seed}{lang}")
             jobs = [(i, t, x) for i, (t, x) in enumerate(passages(k, lang, a.per_lang, rng)) if (lang, i) not in seen]
             made = pool.map(lambda j: example(a.url, k, lang, j[1], j[2], random.Random(f"{a.seed}{lang}{j[0]}")), jobs)  # noqa: B023
