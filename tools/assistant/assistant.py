@@ -337,20 +337,21 @@ class Assistant:
 
         On a question of fact the model answers by itself first. When its own probabilities say after the first sentence
         that it is not sure, it stops there and answers again with what the offline Wikipedia has, and the page puts that
-        answer in place of the first one. When Wikipedia has nothing, the first answer is written to its end.
+        answer in place of the first one. When Wikipedia has nothing, the one sentence stays: more of an
+        unsure answer is only more invention.
         """
         if ready := ready_answer(messages[-1]["content"], " ".join(m["content"] for m in messages[:-1] if m["role"] == "user")):
             yield ready
             return
         checked = bool(self.knowledge) and max_new > 1 and wants_reference(messages[-1]["content"])
+        detailed = wants_long(messages[-1]["content"])
         own, sure = self.body(messages, max_new, manner), []  # type: ignore[var-annotated]
-        draft, whole = "", True
+        draft = ""
         writing = self.generate(own | ({"logprobs": True} if checked else {}), sure, stop)
         for piece in writing:
             yield piece
             draft = (draft + piece).split(RESTART)[-1]
-            if checked and first_sentence(sure) and confidence(sure) < SURE:
-                whole = False
+            if checked and not detailed and first_sentence(sure) and confidence(sure) < SURE:
                 break
         writing.close()
         if not checked or confidence(sure) >= SURE or (stop and stop.asked):
@@ -370,14 +371,7 @@ class Assistant:
         if answer and not says_not_found(answer):
             yield NOTE + " · ".join(dict.fromkeys(p.title for p in found))
             return
-        yield RESTART + draft
-        if not whole:
-            again = ""
-            for piece in self.generate(own, [], stop):
-                again = (again + piece).split(RESTART)[-1]
-                if len(again) > len(draft):  # the words already on the page do not go away and come back
-                    yield RESTART + again
-        yield NOTE
+        yield f"{RESTART}{draft}{NOTE}"
 
 
 def handler(bot: Assistant, port: int) -> type[BaseHTTPRequestHandler]:

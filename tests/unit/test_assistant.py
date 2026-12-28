@@ -248,7 +248,7 @@ def test_an_unsure_draft_stops_after_its_first_sentence(bot, wiki):
     ask = [{"role": "user", "content": "Каким прибором измеряют атмосферное давление?"}]
     assert "".join(a.stream(ask)).split("\r")[-1].startswith("Барометром.\x1e") and written[-1] == "."
     second = "В отрывках нет информации об этом."
-    assert "".join(a.stream(ask)).split("\r")[-1] == "Измеряют его термометром. Он ртутный.\x1e"  # nothing found: the whole answer after all
+    assert "".join(a.stream(ask)).split("\r")[-1] == "Измеряют его термометром.\x1e"  # nothing found: no more of what is not known
 
 
 def test_stop_ends_the_wait_for_an_engine_that_has_sent_nothing(bot):
