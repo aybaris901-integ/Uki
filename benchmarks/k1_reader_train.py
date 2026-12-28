@@ -39,7 +39,7 @@ def rows(path: Path, seed: int) -> list[tuple[str, str, str]]:
         rng.shuffle(mine)
         known, absent = [r for r in mine if r["kind"] != "absent"], [r for r in mine if r["kind"] == "absent"]
         hard = [r for r in known if r["hard"]] * 2
-        part = hard + [r for r in known if not r["hard"]][: max(len(hard), 150)]
+        part = hard + [r for r in known if not r["hard"]][: max(len(hard), 150)]  # all of the easy ones that were read
         part += absent[: int(len(part) * ABSENT / (1 - ABSENT))]
         rng.shuffle(part)
         out.append(part)
