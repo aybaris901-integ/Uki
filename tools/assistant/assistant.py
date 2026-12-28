@@ -40,6 +40,7 @@ from typing import Any
 from knowledge import Knowledge, Passage
 from prompt import (
     answer_language,
+    ready_answer,
     says_not_found,
     search_text,
     step_by_step,
@@ -332,12 +333,15 @@ class Assistant:
             engine.close()
 
     def stream(self, messages: list[dict[str, str]], max_new: int = MAX_NEW, manner: str = "", stop: Stop | None = None) -> Any:
-        """Yields text pieces; closing the generator closes the connection, which stops the model.
+        """Yields text pieces; a plain calculation is answered by the program at once. Closing the generator closes the connection, which stops the model.
 
         On a question of fact the model answers by itself first. When its own probabilities say after the first sentence
         that it is not sure, it stops there and answers again with what the offline Wikipedia has, and the page puts that
         answer in place of the first one. When Wikipedia has nothing, the first answer is written to its end.
         """
+        if ready := ready_answer(messages[-1]["content"], " ".join(m["content"] for m in messages[:-1] if m["role"] == "user")):
+            yield ready
+            return
         checked = bool(self.knowledge) and max_new > 1 and wants_reference(messages[-1]["content"])
         own, sure = self.body(messages, max_new, manner), []  # type: ignore[var-annotated]
         draft, whole = "", True
@@ -354,9 +358,13 @@ class Assistant:
         found, answer = self.look_up(messages, draft), ""
         if found:
             yield CHECKING
-            for piece in self.generate(self.body(messages, max_new, manner, found), [], stop):
+            reading = self.generate(self.body(messages, max_new, manner, found), [], stop)
+            for piece in reading:
                 yield piece if answer else RESTART + piece
                 answer = (answer + piece).split(RESTART)[-1]
+                if says_not_found(answer):  # it will not be used: no need to wait for its end
+                    break
+            reading.close()
         if stop and stop.asked:
             return
         if answer and not says_not_found(answer):

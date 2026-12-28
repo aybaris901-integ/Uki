@@ -296,3 +296,20 @@ def test_the_time_is_told_only_when_asked():
     assert p.system_prompt("Столица Франции?", "", now) == p.system_prompt("Столица Франции?", "", now.date())
     assert not p.wants_reference("Расскажи о себе") and not p.wants_reference("Сағат неше болды?")
     assert p.wants_long("Напиши сочинение про весну") and not p.wants_long("Столица Франции?")
+
+
+def test_a_plain_calculation_is_answered_without_the_model(bot):
+    a = object.__new__(bot.Assistant)
+    a.name, a.manners, a.knowledge = bot.NAME, {}, {}
+    a.generate = lambda *_: (x for x in ["the model"])
+    say = lambda q: "".join(a.stream([{"role": "user", "content": q}]))  # noqa: E731
+    assert say("18 711 + 75 706") == "18\u00a0711 + 75\u00a0706 = 94\u00a0417" and say("200 минус 15%") == "200 − 15% = 170"
+    assert say("12 мен 18-дің ең үлкен ортақ бөлгіші") == "ЕҮОБ (12; 18) = 6" and say("Сумма чисел 5 и 7") == "Сумма (5; 7) = 12"
+    assert say("1/30000") == "1 ÷ 30\u00a0000 ≈ 0,00003333"
+    assert say("Реши уравнение 2x+3=7") == say("Привет") == "the model"
+
+
+def test_the_regions_of_kazakhstan_are_those_of_today():
+    p = load("prompt")
+    assert "17 облыс" in p.system_prompt("Қазақстанда неше облыс бар?") and "17 областей" in p.system_prompt("А сколько там областей?", "Расскажи про Казахстан")
+    assert "17" not in p.system_prompt("В какой области науки работал Эйнштейн?")

@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from arithmetic import calculation
+from arithmetic import calculation, exact_answer
 
 KK_LETTERS = re.compile("[әғқңөұүһі]")
 FOLD = str.maketrans("әғқңөұүһіё", "агкноуухие")
@@ -44,6 +44,11 @@ RU = (
 )
 
 
+REGIONS = re.compile(r"област|облыс")  # the model learned them before 2022 and is sure of the old number
+REGIONS_NOW = {
+    True: "Анықтама: 2022 жылдан бері Қазақстанда 17 облыс (жаңалары — Абай, Жетісу, Ұлытау) және республикалық маңызы бар 3 қала бар (Астана, Алматы, Шымкент).",
+    False: "Справка: с 2022 года в Казахстане 17 областей (новые — Абайская, Жетысуская и Улытауская) и 3 города республиканского значения (Астана, Алматы, Шымкент).",
+}
 CLOCK = re.compile(r"котор\w+ (?:сейчас )?час|сколько (?:сейчас )?времени|время сейчас|сейчас время|сағат (?:қазір )?(?:неше|қанша)|уақыт (?:қазір )?(?:неше|қанша)|қазір сағат")
 LONG = re.compile(r"подробн|сочинени|эссе|\bстать[юия]|рассказ\b|сказк|\bписьмо|\bплан\b|\bкод\b|программу|толық|егжей|шығарма|мақала|әңгіме|ертегі|\bхат\b|жоспар|бағдарлама")
 DAYS = {
@@ -136,6 +141,11 @@ def search_text(question: str, previous: str) -> str:
     return f"{previous} {question}" if previous and (REFERS & set(asked) or asked[:1] in (["а"], ["ал"])) else question
 
 
+def ready_answer(question: str, previous: str = "") -> str:
+    """What needs no model at all, "" for everything else."""
+    return exact_answer(question, answer_language(question, previous) == "kk")
+
+
 def system_prompt(question: str, previous: str = "", today: dt.date | None = None) -> str:
     """``today`` with a time of day also tells the time, when it is asked for: the rest of the day the text stays the same."""
     kk = answer_language(question, previous) == "kk"
@@ -144,6 +154,8 @@ def system_prompt(question: str, previous: str = "", today: dt.date | None = Non
         text += f"\n{'Бүгін' if kk else 'Сегодня'}: {today:%d.%m.%Y}, {DAYS[kk][today.weekday()]}."
         if isinstance(today, dt.datetime) and CLOCK.search(question.lower()):
             text += f" {'Қазір сағат' if kk else 'Сейчас'} {today:%H:%M}."
+    if REGIONS.search(question.lower()) and re.search("казахстан|қазақстан|казакстан", f"{previous} {question}".lower()):
+        text += f"\n{REGIONS_NOW[kk]}"
     if done := calculation(question):
         text += f"\n{'Дәл есеп' if kk else 'Точный расчёт'}: {done}."
     return text

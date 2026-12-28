@@ -82,7 +82,11 @@ def number(text: str) -> Fraction:
 
 def shown(value: Fraction) -> tuple[str, str]:
     """"=" or "≈" and the number: in full when it ends within ten decimals, else with four."""
-    places = 10 if round(value, 10) == value else 4
+    places = 4
+    if round(value, 10) == value:
+        places = 10
+    elif 0 < abs(value) < Fraction(1, 100):  # four digits that count, not "0"
+        places = min(4 + len(str(int(1 / abs(value)))) - 1, 40)
     short = round(value, places)
     text = str(short.numerator) if short.denominator == 1 else f"{Decimal(short.numerator) / short.denominator:.{places}f}".rstrip("0").replace(".", ",")
     return "=" if short == value else "≈", text.replace("-", "−")
@@ -207,6 +211,25 @@ def calculation(question: str) -> str:
         return compute(question.lower().replace("\xa0", " ").strip()) if len(question) <= 300 else ""
     except (ValueError, ArithmeticError, RecursionError):
         return ""
+
+
+IN_KAZAKH = {"НОД": "ЕҮОБ", "НОК": "ЕКОЕ", "среднее": "Арифметикалық орта", "сумма": "Қосынды", "произведение": "Көбейтінді", "разность": "Айырма", "частное": "Бөлінді",
+             "размах": "Құлаш", "остаток": "қалдық"}  # fmt: skip
+
+
+def exact_answer(question: str, kk: bool) -> str:
+    """The calculation as an answer by itself: nothing is left for the model to add, or to copy wrongly.
+
+    An equation is not one of these: the model has the roots and shows how they are found.
+    """
+    found = calculation(question)
+    if ";" in found and re.search("[xyz]", found):
+        return ""
+    found = found.replace("остаток (қалдық)", "остаток")
+    if kk:
+        found = re.sub("|".join(IN_KAZAKH), lambda m: IN_KAZAKH[m[0]], found)
+    found = re.sub(r"(?<![\d,.])\d{5,}", lambda m: f"{int(m[0]):,}".replace(",", "\u00a0"), found)
+    return found[:1].upper() + found[1:]
 
 
 def compute(text: str) -> str:
