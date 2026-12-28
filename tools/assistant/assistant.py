@@ -235,7 +235,8 @@ class Assistant:
         self.manners = {} if big else manners(HERE / "adapters")  # the adapters fit the 4B model only
         self.knowledge = {lang: Knowledge(path) for lang in ("kk", "ru") if (path := reference_file(HERE, lang))}
         self.port, self.log = free_port(), (DATA / "server.log").open("w", encoding="utf-8")
-        cmd = [str(server), "-m", str(model), "-c", str(CONTEXT), "-np", "1", "--jinja", "--reasoning-budget", "0", "--cache-ram", "256",
+        # -b 512: the engine looks whether it was stopped only between batches, and the usual 2048 tokens take half a minute to read
+        cmd = [str(server), "-m", str(model), "-c", str(CONTEXT), "-np", "1", "-b", "512", "--jinja", "--reasoning-budget", "0", "--cache-ram", "256",
                *([] if platform.system() == "Darwin" else ["--load-mode", "none"]),  # else the engine keeps its own copy next to the file: 6.2 GB, not 4.2
                "--host", "127.0.0.1", "--port", str(self.port), *(["-ngl", "99"] if gpu else []),
                *(["--lora-init-without-apply", "--lora", ",".join(str(p) for p, _ in self.manners.values())] if self.manners else [])]  # fmt: skip
