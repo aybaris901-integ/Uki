@@ -62,6 +62,13 @@ def passages(k: Knowledge, lang: str, n: int, rng: random.Random) -> list[tuple[
     return out[:n]
 
 
+def clear(q: str, title: str) -> bool:
+    """The question names what it is about: the beginning of a word of the article's title is in it (endings change)."""
+    low = q.lower().replace("ё", "е")
+    words = re.findall(r"\w+", title.split("(")[0].lower().replace("ё", "е"))
+    return any(w[: max(3, min(len(w) - 1, 6))] in low for w in words if len(w) >= 4 or w.isdigit() or len(words) == 1)
+
+
 def example(url: str, k: Knowledge, lang: str, title: str, text: str, rng: random.Random) -> dict[str, Any] | str:
     """The example, or why there is none."""
     kk = lang == "kk"
@@ -72,6 +79,8 @@ def example(url: str, k: Knowledge, lang: str, title: str, text: str, rng: rando
         return "no json"
     if not (15 <= len(q) <= 220 and 2 <= len(a) <= 60) or ABOUT_TEXT.search(q) or not wants_reference(q) or language(q) != lang:
         return "question"
+    if not clear(q, title):
+        return "unclear without the passage"
     if a.lower() not in text.lower() or named(a, q):
         return "answer not in the passage"
     alone = ask(url, talk(q, with_reference(q, [(title, text)], kk)), 200)
@@ -89,7 +98,7 @@ def example(url: str, k: Knowledge, lang: str, title: str, text: str, rng: rando
     target, user = UNKNOWN[lang] if kind == "absent" else alone, with_reference(q, found, kk)
     read = ask(url, talk(q, user), 200)  # what it says today
     hard = not says_not_found(read) if kind == "absent" else says_not_found(read) or not named(a, read)
-    return {"lang": lang, "kind": kind, "hard": hard, "q": q, "gold": a, "own": named(a, draft), "user": user, "target": target}
+    return {"lang": lang, "kind": kind, "hard": hard, "title": title, "q": q, "gold": a, "own": named(a, draft), "user": user, "target": target}
 
 
 def main() -> None:

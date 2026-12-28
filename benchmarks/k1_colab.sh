@@ -39,7 +39,7 @@ serve() { # more arguments go to the engine
 
 data() {
     serve
-    python uki/benchmarks/k1_reader_data.py --dbs /content --per-lang 900 --out k1.jsonl
+    python uki/benchmarks/k1_reader_data.py --dbs /content --per-lang 1500 --out k1.jsonl
 }
 
 train() {
