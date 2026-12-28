@@ -41,7 +41,9 @@ ABOUT_TEXT = re.compile(r"отрыв|текст|статье|үзінді|мәт
 def ask(url: str, messages: list[dict[str, str]], most: int, json_only: bool = False) -> str:
     body: dict[str, Any] = {"messages": messages, "temperature": 0, "max_tokens": most, "cache_prompt": True, "chat_template_kwargs": {"enable_thinking": False}}
     if json_only:
-        body["response_format"] = {"type": "json_object"}
+        two = {"question": {"type": "string"}, "answer": {"type": "string"}}
+        schema = {"type": "object", "properties": two, "required": list(two), "additionalProperties": False}
+        body["response_format"] = {"type": "json_schema", "json_schema": {"name": "qa", "strict": True, "schema": schema}}
     req = urllib.request.Request(url + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     return str(json.load(urllib.request.urlopen(req, timeout=300))["choices"][0]["message"]["content"]).strip()
 
