@@ -64,9 +64,13 @@ def main() -> None:
         good = {k: right(str(r["gold"]), v) if "gold" in r else exam.right(r, v) for k, v in answers.items()}
         return {"id": r["id"], "kind": "year" if "gold" in r else "fact", "lang": lang, "checked": bool(found), **good, "q": q, "answers": answers}
 
-    with ThreadPoolExecutor(8) as pool:
-        out = list(pool.map(one, rows))
-    a.out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in out), encoding="utf-8")
+    out = [json.loads(x) for x in a.out.read_text(encoding="utf-8").splitlines()] if a.out.exists() else []  # a stopped run goes on
+    done = {r["id"] for r in out}
+    with ThreadPoolExecutor(8) as pool, a.out.open("a", encoding="utf-8") as f:
+        for r in pool.map(one, [r for r in rows if r["id"] not in done]):
+            out.append(r)
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+            f.flush()
     for name in ("all", "fact", "year", "kk", "ru"):
         part = [r for r in out if name in ("all", r["kind"], r["lang"])]
         line = [f"{k}={sum(r[k] for r in part)}" for k in ("checked", "own", "base", *a.loras)]
