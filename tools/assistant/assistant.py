@@ -14,16 +14,19 @@ import argparse
 import contextlib
 import datetime as dt
 import hashlib
+import http.client
 import json
 import os
 import platform
 import re
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import tarfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -42,6 +45,7 @@ from prompt import (
     step_by_step,
     system_prompt,
     wants_json,
+    wants_long,
     wants_reference,
     wants_steps,
     with_reference,
@@ -68,8 +72,9 @@ ENGINES = {
 MANNERS = {"p00": "Русская манера", "p03": "Қазақша мәнер"}  # adapters/{id}@{strength}.gguf
 OWN_LANGUAGE = {"p00": "ru", "p03": "kk"}  # in the other language the manner cost facts (docs/ml/REPORTS/T3.md): plain answers there
 LOOP = re.compile(r"(.{2,80}?)\1{4,}$", re.DOTALL)
-CONTEXT, MAX_NEW, HISTORY, HISTORY_CHARS = 8192, 600, 10, 8000
-RESTART, NOTE, CHECKING = "\r", "\x1e", "\x1f"  # to the page: the answer starts over; what follows is the articles used (none: not confirmed); looking up
+CONTEXT, MAX_NEW, MAX_LONG, HISTORY, HISTORY_CHARS, MAX_CHARS = 8192, 600, 1500, 10, 8000, 12_000
+RESTART, NOTE, CHECKING, FAILED = "\r", "\x1e", "\x1f", "\x1d"
+# to the page: the answer starts over; what follows is the articles used (none: not confirmed); looking up; what follows is an error and no answer
 SURE = -3.0  # log-probability of the first sentence of the model's own answer; below it the answer is checked, docs/ml/REPORTS/F1.md
 PASSAGES = 4  # docs/ml/REPORTS/F1.md: two find the answer less often, more take longer to read
 
@@ -184,14 +189,14 @@ def without_loop(text: str) -> str:
     return text[: found.end(1)].rstrip() if found and len(found.group()) >= 60 else text
 
 
+def first_sentence(tokens: list[tuple[str, float]]) -> int:
+    """How many tokens the first sentence has, 0 while it has not ended."""
+    return next((i + 1 for i, (token, _) in enumerate(tokens) if i > 2 and re.search(r"[.!?]\s*$", token)), 0)
+
+
 def confidence(tokens: list[tuple[str, float]]) -> float:
     """Log-probability of the first sentence: how sure the model is of its own answer."""
-    total = 0.0
-    for i, (token, logprob) in enumerate(tokens):
-        total += logprob
-        if i > 2 and re.search(r"[.!?]\s*$", token):
-            break
-    return total
+    return sum(logprob for _, logprob in tokens[: first_sentence(tokens) or None])
 
 
 def free_port() -> int:
@@ -200,15 +205,38 @@ def free_port() -> int:
         return int(s.getsockname()[1])
 
 
+class Stop:
+    """Stops the engine also while it is still reading and has sent nothing: "Stop" and a closed tab end the wait at once."""
+
+    def __init__(self) -> None:
+        self.asked, self.engine = False, None  # type: bool, socket.socket | None
+
+    def __call__(self) -> None:
+        self.asked = True
+        if self.engine:
+            with contextlib.suppress(OSError):
+                self.engine.shutdown(socket.SHUT_RDWR)
+
+    def watch(self, page: socket.socket, done: threading.Event) -> None:
+        while not done.wait(0.3):
+            try:
+                gone = bool(select.select([page], [], [], 0)[0]) and not page.recv(1, socket.MSG_PEEK)
+            except (OSError, ValueError):
+                gone = True
+            if gone:
+                return self()
+
+
 class Assistant:
     def __init__(self, gpu: bool, big: bool = False) -> None:
         self.name = BIG_NAME if big else NAME
         server, model = engine(gpu), download(*BIG, DATA / "model-9b.gguf") if big else download(*MODEL, DATA / "model.gguf")
         self.manners = {} if big else manners(HERE / "adapters")  # the adapters fit the 4B model only
         self.knowledge = {lang: Knowledge(path) for lang in ("kk", "ru") if (path := reference_file(HERE, lang))}
-        self.url, self.log = f"http://127.0.0.1:{(port := free_port())}", (DATA / "server.log").open("w", encoding="utf-8")
+        self.port, self.log = free_port(), (DATA / "server.log").open("w", encoding="utf-8")
         cmd = [str(server), "-m", str(model), "-c", str(CONTEXT), "-np", "1", "--jinja", "--reasoning-budget", "0", "--cache-ram", "256",
-               "--host", "127.0.0.1", "--port", str(port), *(["-ngl", "99"] if gpu else []),
+               *([] if platform.system() == "Darwin" else ["--load-mode", "none"]),  # else the engine keeps its own copy next to the file: 6.2 GB, not 4.2
+               "--host", "127.0.0.1", "--port", str(self.port), *(["-ngl", "99"] if gpu else []),
                *(["--lora-init-without-apply", "--lora", ",".join(str(p) for p, _ in self.manners.values())] if self.manners else [])]  # fmt: skip
         print("Загружаю модель в память...", flush=True)
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=self.log, cwd=server.parent)
@@ -217,7 +245,7 @@ class Assistant:
                 if self.proc.poll() is not None:
                     raise SystemExit(f"Модель не запустилась. Закройте лишние программы: нужно около {10 if big else 6} ГБ памяти. Подробности: {self.log.name}")
                 with contextlib.suppress(OSError):
-                    urllib.request.urlopen(self.url + "/health", timeout=2).close()
+                    urllib.request.urlopen(f"http://127.0.0.1:{self.port}/health", timeout=2).close()
                     break
                 time.sleep(0.5)
             else:
@@ -256,24 +284,33 @@ class Assistant:
         json_only = wants_json(kept[-1]["content"])
         if json_only:
             manner = ""
-        system = {"role": "system", "content": system_prompt(kept[-1]["content"], previous, dt.date.today()).replace(NAME, self.name)}
+        system = {"role": "system", "content": system_prompt(kept[-1]["content"], previous, dt.datetime.now()).replace(NAME, self.name)}
         kk, last = own == "kk", kept[-1]["content"]
         if found:
             last = with_reference(last, [(p.title, p.text) for p in found], kk)
         elif wants_steps(last):
             last = step_by_step(last, kk)
         kept[-1] = {"role": "user", "content": last}
+        if max_new == MAX_NEW and (json_only or wants_long(kept[-1]["content"])):
+            max_new = MAX_LONG
         return {"messages": [system, *kept], "temperature": 0, "max_tokens": max_new, "stream": True, "cache_prompt": True,
                 "chat_template_kwargs": {"enable_thinking": False},
                 **({"response_format": {"type": "json_object"}} if json_only else {}),
                 "lora": [{"id": i, "scale": s if pid == manner else 0.0} for i, (pid, (_, s)) in enumerate(self.manners.items())]}  # fmt: skip
 
-    def generate(self, body: dict[str, Any], sure: list[tuple[str, float]]) -> Any:
+    def generate(self, body: dict[str, Any], sure: list[tuple[str, float]], stop: Stop | None = None) -> Any:
         """Yields text pieces and fills ``sure`` with the words and their log-probabilities."""
-        req = urllib.request.Request(self.url + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
-        said = ""
-        with urllib.request.urlopen(req, timeout=300) as r:
-            for line in r:
+        said, engine = "", http.client.HTTPConnection("127.0.0.1", self.port, timeout=300)
+        try:
+            engine.connect()
+            if stop:
+                stop.engine = engine.sock
+            engine.request("POST", "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+            answer = engine.getresponse()
+            if answer.status != 200:
+                told = answer.read().decode(errors="replace")
+                raise OSError("сообщение слишком длинное, сократите его" if "context" in told else told[:200])
+            for line in answer:
                 if line.startswith(b"data: ") and not line.startswith(b"data: [DONE]"):
                     event = json.loads(line[6:])
                     if "error" in event:
@@ -288,31 +325,51 @@ class Assistant:
                             return
                     if choice.get("finish_reason") == "length" and body["max_tokens"] > 1:
                         yield " …"
+        except (OSError, http.client.HTTPException) as e:
+            if not (stop and stop.asked):
+                raise OSError(str(e) or type(e).__name__) from None
+        finally:
+            engine.close()
 
-    def stream(self, messages: list[dict[str, str]], max_new: int = MAX_NEW, manner: str = "") -> Any:
+    def stream(self, messages: list[dict[str, str]], max_new: int = MAX_NEW, manner: str = "", stop: Stop | None = None) -> Any:
         """Yields text pieces; closing the generator closes the connection, which stops the model.
 
-        On a question of fact the model answers by itself first. When its own probabilities say that it is not sure, it
-        answers again with what the offline Wikipedia has, and the page puts that answer in place of the first one.
+        On a question of fact the model answers by itself first. When its own probabilities say after the first sentence
+        that it is not sure, it stops there and answers again with what the offline Wikipedia has, and the page puts that
+        answer in place of the first one. When Wikipedia has nothing, the first answer is written to its end.
         """
         checked = bool(self.knowledge) and max_new > 1 and wants_reference(messages[-1]["content"])
-        sure: list[tuple[str, float]] = []
-        draft = ""
-        for piece in self.generate(self.body(messages, max_new, manner) | ({"logprobs": True} if checked else {}), sure):
+        own, sure = self.body(messages, max_new, manner), []  # type: ignore[var-annotated]
+        draft, whole = "", True
+        writing = self.generate(own | ({"logprobs": True} if checked else {}), sure, stop)
+        for piece in writing:
             yield piece
             draft = (draft + piece).split(RESTART)[-1]
-        if not checked or confidence(sure) >= SURE:
+            if checked and first_sentence(sure) and confidence(sure) < SURE:
+                whole = False
+                break
+        writing.close()
+        if not checked or confidence(sure) >= SURE or (stop and stop.asked):
             return
         found, answer = self.look_up(messages, draft), ""
         if found:
             yield CHECKING
-            for piece in self.generate(self.body(messages, max_new, manner, found), []):
+            for piece in self.generate(self.body(messages, max_new, manner, found), [], stop):
                 yield piece if answer else RESTART + piece
                 answer = (answer + piece).split(RESTART)[-1]
-        if not answer or says_not_found(answer):
-            yield f"{RESTART}{draft}{NOTE}"
-        else:
+        if stop and stop.asked:
+            return
+        if answer and not says_not_found(answer):
             yield NOTE + " · ".join(dict.fromkeys(p.title for p in found))
+            return
+        yield RESTART + draft
+        if not whole:
+            again = ""
+            for piece in self.generate(own, [], stop):
+                again = (again + piece).split(RESTART)[-1]
+                if len(again) > len(draft):  # the words already on the page do not go away and come back
+                    yield RESTART + again
+        yield NOTE
 
 
 def handler(bot: Assistant, port: int) -> type[BaseHTTPRequestHandler]:
@@ -345,8 +402,8 @@ def handler(bot: Assistant, port: int) -> type[BaseHTTPRequestHandler]:
             if self.headers.get("Host") not in hosts or self.headers.get("Content-Type") != "application/json":
                 return self.reply(403, "text/plain", b"forbidden")
             try:
-                req = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 200_000)))
-                messages = [{"role": m["role"], "content": str(m["content"])[:4000]} for m in req["messages"]]
+                req = json.loads(self.rfile.read(min(int(self.headers.get("Content-Length", 0)), 1_000_000)))
+                messages = [{"role": m["role"], "content": str(m["content"])[:MAX_CHARS]} for m in req["messages"][-HISTORY:]]
                 manner = req.get("manner", "")
                 if manner and manner not in bot.manners:
                     raise ValueError("unknown manner")
@@ -357,7 +414,9 @@ def handler(bot: Assistant, port: int) -> type[BaseHTTPRequestHandler]:
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.end_headers()
-            gen = bot.stream(messages, manner=manner)
+            stop, done = Stop(), threading.Event()
+            threading.Thread(target=stop.watch, args=(self.connection, done), daemon=True).start()
+            gen = bot.stream(messages, manner=manner, stop=stop)
             try:
                 for piece in gen:
                     try:
@@ -367,8 +426,9 @@ def handler(bot: Assistant, port: int) -> type[BaseHTTPRequestHandler]:
                         return None
             except OSError as e:
                 with contextlib.suppress(OSError):
-                    self.wfile.write(f"\n[ошибка модели: {e}]".encode())
+                    self.wfile.write(f"{FAILED}Ошибка модели: {e}".encode())
             finally:
+                done.set()
                 gen.close()
 
     return H

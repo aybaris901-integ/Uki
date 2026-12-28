@@ -11,11 +11,14 @@ from arithmetic import calculation
 
 KK_LETTERS = re.compile("[әғқңөұүһі]")
 FOLD = str.maketrans("әғқңөұүһіё", "агкноуухие")
-KK_WORDS = frozenset({"сен", "сенин", "кимсин", "кимсиз", "ким", "калай", "салем", "рахмет", "ракмет", "неше", "канша", "жок", "деген", "кандай", "кайда"})
+KK_WORDS = frozenset({"сен", "сенин", "кимсин", "кимсиз", "ким", "калай", "салем", "рахмет", "ракмет", "неше", "канша", "жок", "деген", "кандай", "кайда",
+                      "иа", "ия", "айт", "айтшы", "бул", "су", "нан", "отан", "ит", "заны", "бер", "маган", "саган", "рецепти"})  # fmt: skip
+KK_LATIN = frozenset(["sen", "kimsin", "kimsiz", "salem", "sälem", "sálem", "qalaisyn", "qalaysyn", "qalaisyz", "qalaysyz", "qalaysın", "rahmet", "raqmet", "qazaqsha", "qazaqşa", "qandai", "qanday", "qashan", "qaşan", "qaida", "qayda", "nege", "qalai", "qalay", "qazaqstan", "astanasy", "degi", "biik"])
 RU_WORDS = frozenset({
     "кто", "что", "как", "какой", "какая", "какие", "какое", "где", "когда", "куда", "почему", "зачем", "сколько", "чем", "чего", "это", "про",
     "ты", "вы", "я", "мы", "он", "она", "они", "мне", "меня", "тебя", "тебе", "мой", "твой", "привет", "спасибо", "пожалуйста", "нет", "или",
     "расскажи", "напиши", "объясни", "скажи", "помоги", "для", "если", "очень", "можно", "нужно", "есть", "был", "была", "были", "будет",
+    "дай", "дайте", "давай", "рецепт", "курс", "дата", "назови", "подробнее", "ответь", "закон", "список",
 })  # fmt: skip
 TABLE = Path(__file__).with_name("lang.json")  # benchmarks/build_lang_table.py
 TRIGRAMS: dict[str, int] = json.loads(TABLE.read_text(encoding="utf-8")) if TABLE.exists() else {}
@@ -41,6 +44,8 @@ RU = (
 )
 
 
+CLOCK = re.compile(r"котор\w+ (?:сейчас )?час|сколько (?:сейчас )?времени|время сейчас|сейчас время|сағат (?:қазір )?(?:неше|қанша)|уақыт (?:қазір )?(?:неше|қанша)|қазір сағат")
+LONG = re.compile(r"подробн|сочинени|эссе|\bстать[юия]|рассказ\b|сказк|\bписьмо|\bплан\b|\bкод\b|программу|толық|егжей|шығарма|мақала|әңгіме|ертегі|\bхат\b|жоспар|бағдарлама")
 DAYS = {
     True: ["дүйсенбі", "сейсенбі", "сәрсенбі", "бейсенбі", "жұма", "сенбі", "жексенбі"],
     False: ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"],
@@ -67,6 +72,8 @@ def language(text: str) -> str:
     text = own if words(own) else text
     if KK_LETTERS.search(text.lower()):
         return "kk"
+    if not words(text):
+        return "kk" if KK_LATIN & set(re.findall(r"[^\W\d_]+", text.lower())) else ""
     found = words(fold(text))
     kk, ru = (sum(w in known for w in found) for known in (KK_WORDS, RU_WORDS))
     if kk != ru:
@@ -93,7 +100,7 @@ def wants_json(question: str) -> bool:
 NO_LOOKUP = re.compile(  # requests to write, translate or advise, and talk about the two of us: an encyclopedia does not help
     r"\b(?:напиши|сочини|придумай|составь|переведи|перевод|переводится|исправь|перепиши|сократи|перескажи|посоветуй|помоги|реши|реши[тм]|код|программу|"
     r"ты|тебя|тебе|твой|твоя|твоё|твои|тобой|вы|вас|вам|ваш|ваша|ваше|ваши|привет|здравствуй\w*|спасибо|пожалуйста|сегодня|завтра|вчера|"
-    r"жаз|жазып|жазшы|аудар|аударшы|аудармасы|құрастыр\w*|ойлап|түзет|қысқарт|кеңес бер|көмектесші|көмектесіңіз|"
+    r"жаз|жазып|жазшы|аудар|аударшы|аудармасы|құрастыр\w*|ойлап|түзет|қысқарт|о себе|как дела|который час|сколько времени|сағат неше|сағат қанша|добр\w+ (?:утро|день|вечер)|қайырлы (?:таң|күн|кеш)|сау бол\w*|қош бол\w*|кеңес бер|көмектесші|көмектесіңіз|"
     r"сен|сенің|сені|саған|сенде|сіз|сіздің|сізге|өзің|өзіңіз|сәлем\w*|рахмет|бүгін|ертең|кеше|"
     r"я|мне|меня|мной|мой|моя|моё|мои|маған|мені|менің|\w*[әғқңөұүһі]\w*(?:мын|мін|пын|пін|сың|сің|дым|дім|тым|тім))\b|орысша|қазақша|ағылшынша|по-русски|по-казахски|по-английски",
 )
@@ -106,6 +113,11 @@ def wants_reference(question: str) -> bool:
     if len(words(text)) < 2 or len(text) > 400 or "\n" in text or calculation(text) or "json" in text or wants_steps(question):
         return False
     return NO_LOOKUP.search(text) is None and OF_US.search(fold(text)) is None
+
+
+def wants_long(question: str) -> bool:
+    """An essay, a letter, a program: these need more room than an answer."""
+    return LONG.search(question.lower()) is not None
 
 
 def wants_steps(question: str) -> bool:
@@ -125,10 +137,13 @@ def search_text(question: str, previous: str) -> str:
 
 
 def system_prompt(question: str, previous: str = "", today: dt.date | None = None) -> str:
+    """``today`` with a time of day also tells the time, when it is asked for: the rest of the day the text stays the same."""
     kk = answer_language(question, previous) == "kk"
     text = KK if kk else RU
     if today:  # the model has no clock
         text += f"\n{'Бүгін' if kk else 'Сегодня'}: {today:%d.%m.%Y}, {DAYS[kk][today.weekday()]}."
+        if isinstance(today, dt.datetime) and CLOCK.search(question.lower()):
+            text += f" {'Қазір сағат' if kk else 'Сейчас'} {today:%H:%M}."
     if done := calculation(question):
         text += f"\n{'Дәл есеп' if kk else 'Точный расчёт'}: {done}."
     return text

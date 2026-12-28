@@ -3,7 +3,10 @@
 import datetime as dt
 import hashlib
 import importlib.util
+import socket
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -183,7 +186,7 @@ def test_only_an_unsure_answer_is_checked(bot, wiki):
     a.name, a.manners, a.knowledge = bot.NAME, {}, {"kk": wiki, "ru": wiki}
     replies = {}
 
-    def generate(body, sure):
+    def generate(body, sure, stop=None):
         checked = "Торричелли" in body["messages"][-1]["content"]
         sure += [("Термометром", replies["sure"]), (".", 0.0)] if not checked else []
         yield replies["second"] if checked else "Термометром."
@@ -224,3 +227,72 @@ def test_a_reference_in_two_parts_is_put_together_only_when_whole(tmp_path):
     assert path.read_bytes() == data
     assert not one.exists() and not two.exists()
     assert find(tmp_path, "ru") == path
+
+
+def test_an_unsure_draft_stops_after_its_first_sentence(bot, wiki):
+    a = object.__new__(bot.Assistant)
+    a.name, a.manners, a.knowledge = bot.NAME, {}, {"kk": wiki, "ru": wiki}
+    written = []
+    second = "Барометром."
+
+    def generate(body, sure, stop=None):
+        if "Торричелли" in body["messages"][-1]["content"]:
+            yield second
+            return
+        for word, sureness in (("Измеряют", -9.0), (" его", 0.0), (" термометром", 0.0), (".", 0.0), (" Он", 0.0), (" ртутный.", 0.0)):
+            written.append(word)
+            sure.append((word, sureness))
+            yield word
+
+    a.generate = generate
+    ask = [{"role": "user", "content": "Каким прибором измеряют атмосферное давление?"}]
+    assert "".join(a.stream(ask)).split("\r")[-1].startswith("Барометром.\x1e") and written[-1] == "."
+    second = "В отрывках нет информации об этом."
+    assert "".join(a.stream(ask)).split("\r")[-1] == "Измеряют его термометром. Он ртутный.\x1e"  # nothing found: the whole answer after all
+
+
+def test_stop_ends_the_wait_for_an_engine_that_has_sent_nothing(bot):
+    engine, page = socket.create_server(("127.0.0.1", 0)), socket.socketpair()
+    a = object.__new__(bot.Assistant)
+    a.port, stop, done = engine.getsockname()[1], bot.Stop(), threading.Event()
+    watcher = threading.Thread(target=stop.watch, args=(page[0], done))
+    watcher.start()
+    threading.Timer(0.2, page[1].close).start()
+    started = time.monotonic()
+    assert list(a.generate({"max_tokens": 5}, [], stop)) == [] and stop.asked and time.monotonic() - started < 5
+    watcher.join(5)
+    engine.close()
+
+
+@pytest.mark.parametrize(("question", "answer"), [
+    ("200 минус 15%", "= 170"), ("увеличь 200 на 15%", "= 230"), ("200-ді 15 пайызға кеміт", "= 170"), ("1 000 * 5", "= 5000"), ("25 000 - 7 500", "= 17500"),
+    ("сумма 1 500 и 2 500", "= 4000"), ("среднее 100 200 300", "= 200"), ("2 в степени 10", "= 1024"), ("7 в квадрате", "= 49"), ("12 санының квадраты", "= 144"),
+    ("5!", "= 120"), ("остаток от деления 17 на 5", "= 2"), ("что больше 9.11 или 9.9?", "9.9 > 9.11"), ("9,11 әлде 9,9 қайсысы үлкен?", "9,9 > 9,11"),
+    ("2(3+4)", "= 14"), ("7 плюс 8 минус 3", "= 12"), ("сумма чисел от 1 до 100", "= 5050"), ("5 пен 7 сандарының қосындысы", "= 12"),
+    ("Реши уравнение 2x+3=7", "; x = 2"), ("х² − 5х + 6 = 0", "x₁ = 2; x₂ = 3"), ("x^2+1=0", "x ∈ ∅"), ("теңдеуді шеш: 5x-10=0", "x = 2"),
+])  # fmt: skip
+def test_more_that_is_computed(question, answer):
+    assert load("arithmetic").calculation(question).endswith(answer)
+
+
+@pytest.mark.parametrize("question", [
+    "10:30", "8-800-555-35-35", "2024-12-28", "на сколько 9 больше 5", "сумма квадратов 3 и 4", "сумма цифр 12 и 13", "x+y=3", "1/x=2", "x^3=8", "E=mc^2",
+    "(" * 290, "мне 5!", "10000 рублей плюс 5%",
+])  # fmt: skip
+def test_what_is_left_to_the_model(question):
+    assert load("arithmetic").calculation(question) == ""
+    assert "≈" in load("arithmetic").calculation("√1000000000000000000000001")
+
+
+def test_short_everyday_words_tell_the_language():
+    p = load("prompt")
+    assert [p.answer_language(q) for q in ("Дай рецепт борща", "Курс доллара", "Борщ рецепти", "Бул не", "sen kimsin", "ok")] == ["ru", "ru", "kk", "kk", "kk", "ru"]
+
+
+def test_the_time_is_told_only_when_asked():
+    p = load("prompt")
+    now = dt.datetime(2026, 12, 28, 17, 5)
+    assert "Сейчас 17:05" in p.system_prompt("Который час?", "", now) and "Қазір сағат 17:05" in p.system_prompt("Сағат неше?", "", now)
+    assert p.system_prompt("Столица Франции?", "", now) == p.system_prompt("Столица Франции?", "", now.date())
+    assert not p.wants_reference("Расскажи о себе") and not p.wants_reference("Сағат неше болды?")
+    assert p.wants_long("Напиши сочинение про весну") and not p.wants_long("Столица Франции?")
